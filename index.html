@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>session-viz · pi agent ReAct trace</title>
+<style>
+  :root{
+    --bg:#0b0e11; --panel:#12161b; --panel2:#171c22; --line:#212932; --line2:#2b3540;
+    --ink:#d7dee6; --dim:#6f7b89; --faint:#46505c;
+    --user:#8b95a3; --thought:#a78bfa; --action:#f5b153; --obs:#43d6b5;
+    --decision:#6ea8fe; --compact:#d19a66; --err:#f0645a; --accent:#43d6b5;
+    --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Code",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{background:var(--bg);color:var(--ink);font-family:var(--mono);font-size:13px;line-height:1.5;overflow:hidden}
+  #app{display:flex;flex-direction:column;height:100vh}
+
+  header{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+  header .logo{font-weight:700;letter-spacing:.5px}
+  header .logo b{color:var(--accent)}
+  header .file{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  .btn{background:var(--panel2);border:1px solid var(--line2);color:var(--ink);font-family:var(--mono);
+       font-size:12px;padding:5px 12px;border-radius:6px;cursor:pointer}
+  .btn:hover{border-color:var(--accent);color:var(--accent)}
+  .stats{display:flex;gap:16px;color:var(--dim);font-size:11.5px}
+  .stats b{color:var(--ink);font-weight:600}
+
+  main{display:flex;flex:1;min-height:0}
+  #left{flex:1.15;display:flex;flex-direction:column;border-right:1px solid var(--line);min-width:0}
+  #right{flex:1;display:flex;flex-direction:column;min-width:340px}
+  .pane-title{padding:8px 14px;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:var(--faint);
+    border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;background:var(--panel)}
+  #graph-wrap{flex:1;min-height:0;position:relative}
+  #graph{width:100%;height:100%;display:block}
+  #now{position:absolute;left:14px;bottom:12px;background:var(--panel2);border:1px solid var(--line2);
+    border-radius:8px;padding:8px 12px;font-size:12px;max-width:70%}
+  #now .lbl{font-size:10px;letter-spacing:1.2px;color:var(--faint);text-transform:uppercase}
+  #now .st{font-weight:700;font-size:14px}
+
+  #timeline{flex:1.2;overflow-y:auto;min-height:0}
+  #detail{flex:1;border-top:1px solid var(--line);overflow-y:auto;background:var(--panel);min-height:120px}
+  #detail .body{padding:12px 14px;white-space:pre-wrap;word-break:break-word;color:#b9c3ce;font-size:12px}
+  #detail .head{padding:8px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;position:sticky;top:0;background:var(--panel)}
+
+  .loop-h{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);color:var(--faint);
+    font-size:10.5px;letter-spacing:1.2px;text-transform:uppercase;padding:5px 14px;z-index:2}
+  .step{display:flex;gap:10px;padding:6px 14px;border-left:3px solid transparent;cursor:pointer;align-items:baseline}
+  .step:hover{background:var(--panel2)}
+  .step.cur{background:var(--panel2);border-left-color:var(--accent)}
+  .step .idx{color:var(--faint);width:34px;flex:none;font-size:11px}
+  .step .tag{flex:none;width:92px;font-size:10.5px;font-weight:700;letter-spacing:.6px;text-transform:uppercase}
+  .step .sum{color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+  .step .t{margin-left:auto;color:var(--faint);font-size:10.5px;flex:none}
+
+  .chip{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;padding:7px 14px;border-top:1px solid var(--line);
+    background:var(--panel);color:var(--dim);font-size:11px}
+
+  #player{display:flex;align-items:center;gap:10px;padding:9px 16px;border-top:1px solid var(--line);background:var(--panel)}
+  #player input[type=range]{flex:1;accent-color:var(--accent)}
+  #player .pos{color:var(--dim);font-size:11.5px;min-width:74px;text-align:right}
+
+  #drop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;
+    background:var(--bg);z-index:10;color:var(--dim)}
+  #drop .box{border:1.5px dashed var(--line2);border-radius:14px;padding:60px 70px;text-align:center}
+  #drop .box b{color:var(--ink);display:block;font-size:15px;margin-bottom:6px}
+  #drop.over .box{border-color:var(--accent);color:var(--accent)}
+
+  svg .node{cursor:default}
+  svg .edge{fill:none;opacity:.55}
+  svg .edge.hot{opacity:1;filter:drop-shadow(0 0 4px currentColor)}
+  svg .elabel{font-size:10px;fill:var(--dim)}
+  svg .nlabel{font-size:12px;font-weight:700;fill:var(--ink)}
+  svg .ncount{font-size:10px;fill:var(--dim)}
+  ::-webkit-scrollbar{width:9px;height:9px}
+  ::-webkit-scrollbar-thumb{background:var(--line2);border-radius:5px}
+  ::-webkit-scrollbar-track{background:transparent}
+</style>
+</head>
+<body>
+<div id="app" hidden>
+  <header>
+    <div class="logo">session<b>-viz</b> <span style="color:var(--faint);font-weight:400">· ReAct trace</span></div>
+    <div class="file" id="fname"></div>
+    <div class="stats" id="stats"></div>
+    <button class="btn" id="open-btn">open session…</button>
+    <input type="file" id="file-input" accept=".jsonl,.json,.log" hidden>
+  </header>
+  <main>
+    <section id="left">
+      <div class="pane-title"><span>state machine</span><span id="trans-count"></span></div>
+      <div id="graph-wrap">
+        <svg id="graph" viewBox="0 0 640 470" preserveAspectRatio="xMidYMid meet"></svg>
+        <div id="now"><div class="lbl">agent is at</div><div class="st" id="now-state"></div><div id="now-detail" style="color:var(--dim);font-size:11.5px"></div></div>
+      </div>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section id="right">
+      <div class="pane-title"><span>decision loops</span><span id="loop-count"></span></div>
+      <div id="timeline"></div>
+      <div id="detail"><div class="head" id="detail-head"></div><div class="body" id="detail-body"></div></div>
+    </section>
+  </main>
+  <div id="player">
+    <button class="btn" id="pprev">◀ prev</button>
+    <button class="btn" id="pplay">▶ play</button>
+    <button class="btn" id="pnext">next ▶</button>
+    <input type="range" id="pslider" min="0" value="0">
+    <div class="pos" id="ppos"></div>
+  </div>
+</div>
+
+<div id="drop">
+  <div class="box">
+    <b>drop a pi session JSONL here</b>
+    or click “open session” · files stay local, nothing is uploaded
+  </div>
+  <div style="font-size:11.5px;color:var(--faint)">~/.pi/agent/sessions/&lt;cwd&gt;/&lt;timestamp&gt;.jsonl</div>
+</div>
+
+<script>
+"use strict";
+/*__EMBED__*/ const EMBEDDED = null;
+
+const STATES = {
+  user:       {label:"User Input",  short:"USER", color:"var(--user)",     hex:"#8b95a3", pos:[110, 92]},
+  thought:    {label:"Thought",     short:"THINK",color:"var(--thought)",  hex:"#a78bfa", pos:[486, 78]},
+  action:     {label:"Action",      short:"ACT",  color:"var(--action)",   hex:"#f5b153", pos:[530, 236]},
+  observation:{label:"Observation", short:"OBS",  color:"var(--obs)",      hex:"#43d6b5", pos:[386, 398]},
+  decision:   {label:"Decision",    short:"DECIDE",color:"var(--decision)",hex:"#6ea8fe", pos:[120, 372]},
+  compaction: {label:"Compaction",  short:"CMPCT",color:"var(--compact)",  hex:"#d19a66", pos:[52, 218]},
+};
+
+let STEPS = [], TRANS = [], CUR = 0, playing = false, timer = null;
+
+/* ---------- parsing ---------- */
+function parseLines(text){
+  const out = [];
+  for(const line of text.split("\n")){
+    const s = line.trim();
+    if(!s) continue;
+    try{ out.push(JSON.parse(s)); }catch(e){}
+  }
+  return out;
+}
+
+function buildChain(entries){
+  const byId = new Map();
+  let leaf = null;
+  for(const e of entries){ if(e.id){ byId.set(e.id, e); leaf = e; } }
+  if(!leaf) return [];
+  const chain = [];
+  let cur = leaf, guard = 0;
+  while(cur && guard++ < 100000){
+    chain.push(cur);
+    cur = cur.parentId ? byId.get(cur.parentId) : null;
+  }
+  return chain.reverse();
+}
+
+function trunc(s, n){ s = String(s ?? ""); return s.length > n ? s.slice(0, n) + " …" : s; }
+
+function toSteps(chain, meta){
+  const steps = [];
+  for(const e of chain){
+    const ts = e.timestamp || "";
+    if(e.type === "message"){
+      const m = e.message || {};
+      if(m.role === "user"){
+        const txt = (m.content||[]).map(c=>c.text||"[non-text]").join("\n");
+        steps.push({state:"user", tag:"user", ts, label:"user message", detail:txt});
+      }else if(m.role === "assistant"){
+        for(const c of (m.content||[])){
+          if(c.type === "thinking")
+            steps.push({state:"thought", tag:"thought", ts, label:"reasoning", detail:c.thinking||""});
+          else if(c.type === "text")
+            steps.push({state:"decision", tag:"decision", ts, label:"reply / decision", detail:c.text||""});
+          else if(c.type === "toolCall")
+            steps.push({state:"action", tag:"action", ts, label:c.name+"()", tool:c.name,
+                        detail:c.name+" "+JSON.stringify(c.arguments||{}, null, 2)});
+        }
+        if(m.usage) meta.tokens += (m.usage.totalTokens||0), meta.cost += (m.usage.cost?.total||0);
+      }else if(m.role === "toolResult"){
+        const txt = (m.content||[]).map(c=>c.text||(c.type==="image"?"[image]":"")).join("\n");
+        const err = !!m.isError || /error/i.test(String(m.details?.status||""));
+        steps.push({state:"observation", tag:"observation", ts, err,
+                    label:(m.toolName||"tool")+" result" + (err?" (error)":""),
+                    tool:m.toolName, detail:trunc(txt, 4000)});
+      }else if(m.role === "bashExecution"){
+        steps.push({state:"observation", tag:"observation", ts, err:m.exitCode!==0,
+                    label:"bash! "+trunc(m.command||"", 40),
+                    detail:"$ "+(m.command||"")+"\n\n"+(m.output||"")});
+      }
+    }else if(e.type === "compaction"){
+      steps.push({state:"compaction", tag:"compaction", ts, label:"context compacted",
+                  detail:trunc(e.summary||"", 3000)});
+    }
+  }
+  return steps;
+}
+
+/* loop = ReAct iteration. New loop at user input, or when thought/action follows an observation (the loop-back edge). */
+function computeLoops(steps){
+  let loop = 0, prev = null;
+  for(const s of steps){
+    if(!prev) loop = 1;
+    else if(s.state === "user" || s.state === "compaction") loop++;
+    else if((s.state === "thought" || s.state === "action" || s.state === "decision")
+            && (prev.state === "observation")) loop++;
+    s.loop = loop; prev = s;
+  }
+  return loop;
+}
+
+function transitions(steps, upto){
+  const t = new Map();
+  for(let i=1;i<=upto && i<steps.length;i++){
+    const k = steps[i-1].state+"|"+steps[i].state;
+    t.set(k, (t.get(k)||0)+1);
+  }
+  return t;
+}
+
+/* ---------- rendering ---------- */
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs){ const n=document.createElementNS(NS,tag); for(const k in attrs) n.setAttribute(k,attrs[k]); return n; }
+
+function renderGraph(upto){
+  const svg = document.getElementById("graph");
+  svg.innerHTML = "";
+  const counts = new Map(); // per-state visit counts
+  for(let i=0;i<=upto && i<STEPS.length;i++) counts.set(STEPS[i].state,(counts.get(STEPS[i].state)||0)+1);
+
+  const defs = el("defs",{});
+  svg.appendChild(defs);
+  for(const key in STATES){
+    const mk = el("marker",{id:"ah-"+key,viewBox:"0 0 10 10",refX:"9",refY:"5",markerWidth:"8",markerHeight:"8",orient:"auto-start-reverse",markerUnits:"userSpaceOnUse"});
+    mk.appendChild(el("path",{d:"M0,0 L10,5 L0,10 z",fill:STATES[key].hex}));
+    defs.appendChild(mk);
+  }
+
+  const trans = transitions(STEPS, upto);
+  const maxW = Math.max(1, ...trans.values());
+  let hotEdge = null;
+  if(upto>0 && upto<STEPS.length) hotEdge = STEPS[upto-1].state+"|"+STEPS[upto].state;
+
+  for(const [k,w] of trans){
+    const [a,b] = k.split("|");
+    const A = STATES[a].pos, B = STATES[b].pos;
+    const col = STATES[b].hex;
+    const sw = 1 + 4.5*Math.sqrt(w/maxW);
+    let path, lx, ly;
+    if(a===b){
+      const [x,y]=A, r=26+sw;
+      path = `M ${x-16} ${y-14} C ${x-r*1.6} ${y-r*2.1}, ${x+r*1.6} ${y-r*2.1}, ${x+16} ${y-14}`;
+      lx=x; ly=y-r*2.05;
+    }else{
+      const dx=B[0]-A[0], dy=B[1]-A[1];
+      const len=Math.hypot(dx,dy)||1, ux=dx/len, uy=dy/len;
+      const R=26;
+      const sx=A[0]+ux*R, sy=A[1]+uy*R, ex=B[0]-ux*(R+9), ey=B[1]-uy*(R+9);
+      const bend = (a<b?1:-1)*Math.min(46, len*0.18);
+      const mx=(sx+ex)/2 - uy*bend, my=(sy+ey)/2 + ux*bend;
+      path = `M ${sx} ${sy} Q ${mx} ${my} ${ex} ${ey}`;
+      const t=0.5;
+      lx=(1-t)*(1-t)*sx+2*(1-t)*t*mx+t*t*ex;
+      ly=(1-t)*(1-t)*sy+2*(1-t)*t*my+t*t*ey;
+    }
+    const p = el("path",{d:path,class:"edge"+(k===hotEdge?" hot":""),stroke:col,
+      "stroke-width":sw,"marker-end":`url(#ah-${b})`});
+    p.style.color = col;
+    svg.appendChild(p);
+    const label = el("text",{x:lx,y:ly,class:"elabel","text-anchor":"middle"});
+    label.textContent = w;
+    svg.appendChild(label);
+  }
+
+  const curState = STEPS[CUR] ? STEPS[CUR].state : null;
+  for(const key in STATES){
+    const S = STATES[key], [x,y]=S.pos, n=counts.get(key)||0;
+    if(n===0 && key!=="user") continue;
+    const g = el("g",{class:"node"});
+    const isCur = key===curState;
+    if(isCur){
+      g.appendChild(el("circle",{cx:x,cy:y,r:34,fill:"none",stroke:S.hex,"stroke-width":1.4,
+        "stroke-dasharray":"4 4",opacity:.9}));
+    }
+    g.appendChild(el("circle",{cx:x,cy:y,r:26,fill:"var(--panel2)",stroke:S.hex,
+      "stroke-width":isCur?3:1.6, opacity:n?1:.25}));
+    const t1 = el("text",{x:x,y:y+4,class:"nlabel","text-anchor":"middle","font-size":"10.5"});
+    t1.textContent = S.short;
+    g.appendChild(t1);
+    const t2 = el("text",{x:x,y:y+44,class:"ncount","text-anchor":"middle"});
+    t2.textContent = S.label + (n?` · ${n}×`:"");
+    g.appendChild(t2);
+    if(isCur){
+      const dot = el("circle",{cx:x+20,cy:y-20,r:5,fill:S.hex});
+      const anim = el("animate",{attributeName:"opacity",values:"1;.2;1",dur:"1.2s",repeatCount:"indefinite"});
+      dot.appendChild(anim); g.appendChild(dot);
+    }
+    svg.appendChild(g);
+  }
+  document.getElementById("trans-count").textContent =
+    [...trans.values()].reduce((a,b)=>a+b,0) + " transitions";
+}
+
+function renderTimeline(){
+  const tl = document.getElementById("timeline");
+  tl.innerHTML = "";
+  let lastLoop = null;
+  STEPS.forEach((s,i)=>{
+    if(s.loop !== lastLoop){
+      const h = document.createElement("div");
+      h.className = "loop-h"; h.textContent = "loop " + s.loop;
+      tl.appendChild(h); lastLoop = s.loop;
+    }
+    const d = document.createElement("div");
+    d.className = "step"; d.dataset.i = i;
+    const S = STATES[s.state];
+    const time = s.ts ? new Date(s.ts).toLocaleTimeString() : "";
+    d.innerHTML = `<span class="idx">${String(i+1).padStart(3,"0")}</span>
+      <span class="tag" style="color:${s.err?"var(--err)":S.hex}"><span class="chip" style="background:${s.err?"var(--err)":S.hex}"></span>${s.tag}</span>
+      <span class="sum">${escapeHtml(trunc(s.label,80))}</span><span class="t">${time}</span>`;
+    d.onclick = ()=>{ setCur(i); };
+    tl.appendChild(d);
+  });
+}
+
+function escapeHtml(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+function renderDetail(){
+  const s = STEPS[CUR]; if(!s) return;
+  const S = STATES[s.state];
+  document.getElementById("detail-head").innerHTML =
+    `<span class="tag" style="color:${S.hex};font-weight:700;text-transform:uppercase;font-size:11px">
+      <span class="chip" style="background:${S.hex}"></span>${S.label}</span>
+     <span style="color:var(--dim);font-size:12px">${escapeHtml(s.label)}</span>
+     <span style="margin-left:auto;color:var(--faint);font-size:11px">loop ${s.loop} · step ${CUR+1}/${STEPS.length}</span>`;
+  document.getElementById("detail-body").textContent = s.detail || "(empty)";
+}
+
+function renderNow(){
+  const s = STEPS[CUR]; if(!s) return;
+  const S = STATES[s.state];
+  const el1 = document.getElementById("now-state");
+  el1.textContent = S.label.toUpperCase(); el1.style.color = S.hex;
+  document.getElementById("now-detail").textContent = trunc(s.label, 90) + "  ·  loop " + s.loop;
+}
+
+function setCur(i, scroll=true){
+  CUR = Math.max(0, Math.min(STEPS.length-1, i));
+  renderGraph(CUR);
+  renderDetail();
+  renderNow();
+  document.getElementById("pslider").value = CUR;
+  document.getElementById("ppos").textContent = (CUR+1)+" / "+STEPS.length;
+  document.querySelectorAll(".step.cur").forEach(n=>n.classList.remove("cur"));
+  const node = document.querySelector(`.step[data-i="${CUR}"]`);
+  if(node){ node.classList.add("cur"); if(scroll) node.scrollIntoView({block:"nearest"}); }
+}
+
+function stopPlay(){ playing=false; clearInterval(timer); document.getElementById("pplay").textContent="▶ play"; }
+
+/* ---------- load ---------- */
+function load(text, name){
+  const entries = parseLines(text);
+  const chain = buildChain(entries);
+  const meta = {tokens:0, cost:0};
+  STEPS = toSteps(chain, meta);
+  const loops = computeLoops(STEPS);
+  TRANS = transitions(STEPS, STEPS.length);
+  document.getElementById("fname").textContent = name || "session";
+  const tools = {};
+  for(const s of STEPS) if(s.state==="action") tools[s.tool]=(tools[s.tool]||0)+1;
+  document.getElementById("stats").innerHTML =
+    `<span>steps <b>${STEPS.length}</b></span><span>loops <b>${loops}</b></span>`+
+    `<span>tool calls <b>${Object.values(tools).reduce((a,b)=>a+b,0)}</b></span>`+
+    (meta.tokens?`<span>tokens <b>${(meta.tokens/1000).toFixed(1)}k</b></span>`:"")+
+    (meta.cost?`<span>cost <b>$${meta.cost.toFixed(3)}</b></span>`:"");
+  document.getElementById("loop-count").textContent = loops + " loops";
+  document.getElementById("legend").innerHTML = Object.keys(STATES).map(k=>
+    `<span><span class="chip" style="background:${STATES[k].hex}"></span>${STATES[k].label}</span>`).join("");
+  const sl = document.getElementById("pslider");
+  sl.max = Math.max(0, STEPS.length-1);
+  renderTimeline();
+  document.getElementById("drop").style.display = "none";
+  document.getElementById("app").hidden = false;
+  setCur(STEPS.length-1);
+}
+
+/* ---------- events ---------- */
+document.getElementById("open-btn").onclick = ()=>document.getElementById("file-input").click();
+document.getElementById("file-input").onchange = e=>{
+  const f = e.target.files[0]; if(!f) return;
+  f.text().then(t=>load(t, f.name));
+};
+const drop = document.getElementById("drop");
+drop.onclick = ()=>document.getElementById("file-input").click();
+window.ondragover = e=>{ e.preventDefault(); drop.classList.add("over"); };
+window.ondragleave = e=>{ if(e.target===document.body) drop.classList.remove("over"); };
+window.ondrop = e=>{
+  e.preventDefault(); drop.classList.remove("over");
+  const f = e.dataTransfer.files[0]; if(f) f.text().then(t=>load(t, f.name));
+};
+document.getElementById("pnext").onclick = ()=>{ stopPlay(); setCur(CUR+1); };
+document.getElementById("pprev").onclick = ()=>{ stopPlay(); setCur(CUR-1); };
+document.getElementById("pplay").onclick = ()=>{
+  if(playing){ stopPlay(); return; }
+  playing = true; document.getElementById("pplay").textContent = "⏸ pause";
+  timer = setInterval(()=>{
+    if(CUR >= STEPS.length-1){ stopPlay(); return; }
+    setCur(CUR+1);
+  }, 700);
+};
+document.getElementById("pslider").oninput = e=>{ stopPlay(); setCur(+e.target.value, false); };
+window.onkeydown = e=>{
+  if(e.key==="ArrowRight") setCur(CUR+1);
+  if(e.key==="ArrowLeft") setCur(CUR-1);
+};
+
+if(EMBEDDED){
+  load(EMBEDDED.text, EMBEDDED.name);
+}
+</script>
+</body>
+</html>
