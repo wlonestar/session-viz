@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>session-viz · pi agent ReAct trace</title>
+<title>session-viz · agent ReAct trace</title>
 <style>
   :root{
     --bg:#0b0e11; --panel:#12161b; --panel2:#171c22; --line:#212932; --line2:#2b3540;
@@ -26,6 +26,8 @@
   .btn:hover{border-color:var(--accent);color:var(--accent)}
   .stats{display:flex;gap:16px;color:var(--dim);font-size:11.5px}
   .stats b{color:var(--ink);font-weight:600}
+  header .fmt{flex:none;font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;font-weight:700;
+    border:1px solid var(--line2);border-radius:5px;padding:2px 7px;color:var(--dim)}
 
   main{display:flex;flex:1;min-height:0}
   #left{flex:1.15;display:flex;flex-direction:column;border-right:1px solid var(--line);min-width:0}
@@ -83,6 +85,7 @@
 <div id="app" hidden>
   <header>
     <div class="logo">session<b>-viz</b> <span style="color:var(--faint);font-weight:400">· ReAct trace</span></div>
+    <div class="fmt" id="fmt" hidden></div>
     <div class="file" id="fname"></div>
     <div class="stats" id="stats"></div>
     <button class="btn" id="open-btn">open session…</button>
@@ -114,10 +117,13 @@
 
 <div id="drop">
   <div class="box">
-    <b>drop a pi session JSONL here</b>
+    <b>drop a pi or Claude Code session JSONL here</b>
     or click “open session” · files stay local, nothing is uploaded
   </div>
-  <div style="font-size:11.5px;color:var(--faint)">~/.pi/agent/sessions/&lt;cwd&gt;/&lt;timestamp&gt;.jsonl</div>
+  <div style="font-size:11.5px;color:var(--faint);text-align:center;line-height:1.9">
+    pi &nbsp;~/.pi/agent/sessions/&lt;cwd&gt;/&lt;timestamp&gt;.jsonl<br>
+    claude code &nbsp;~/.claude/projects/&lt;cwd&gt;/&lt;session-uuid&gt;.jsonl
+  </div>
 </div>
 
 <script>
@@ -146,6 +152,16 @@ function parseLines(text){
   return out;
 }
 
+/* pi:     {type:"message", id, parentId, message:{role:"user|assistant|toolResult|bashExecution"}}
+   claude: {type:"user|assistant|system", uuid, parentUuid, sessionId, message:{role, content:[blocks]}} */
+function detectFormat(entries){
+  for(const e of entries){
+    if(e.uuid !== undefined || e.parentUuid !== undefined || e.sessionId !== undefined) return "claude";
+    if(e.parentId !== undefined || e.type === "session") return "pi";
+  }
+  return "pi";
+}
+
 function buildChain(entries){
   const byId = new Map();
   let leaf = null;
@@ -156,6 +172,24 @@ function buildChain(entries){
   while(cur && guard++ < 100000){
     chain.push(cur);
     cur = cur.parentId ? byId.get(cur.parentId) : null;
+  }
+  return chain.reverse();
+}
+
+/* Claude Code: walk uuid/parentUuid back from the last linked record. A compaction
+   severs parentUuid, so fall back to logicalParentUuid to keep the pre-compact history. */
+function buildChainCC(entries){
+  const byId = new Map();
+  let leaf = null;
+  for(const e of entries){ if(e.uuid){ byId.set(e.uuid, e); leaf = e; } }
+  if(!leaf) return [];
+  const chain = [], seen = new Set();
+  let cur = leaf, guard = 0;
+  while(cur && guard++ < 200000 && !seen.has(cur.uuid)){
+    seen.add(cur.uuid);
+    chain.push(cur);
+    const p = cur.parentUuid || cur.logicalParentUuid;
+    cur = p ? byId.get(p) : null;
   }
   return chain.reverse();
 }
@@ -182,6 +216,7 @@ function toSteps(chain, meta){
                         detail:c.name+" "+JSON.stringify(c.arguments||{}, null, 2)});
         }
         if(m.usage) meta.tokens += (m.usage.totalTokens||0), meta.cost += (m.usage.cost?.total||0);
+        if(m.model) meta.models.add(m.model);
       }else if(m.role === "toolResult"){
         const txt = (m.content||[]).map(c=>c.text||(c.type==="image"?"[image]":"")).join("\n");
         const err = !!m.isError || /error/i.test(String(m.details?.status||""));
@@ -196,6 +231,98 @@ function toSteps(chain, meta){
     }else if(e.type === "compaction"){
       steps.push({state:"compaction", tag:"compaction", ts, label:"context compacted",
                   detail:trunc(e.summary||"", 3000)});
+    }
+  }
+  return steps;
+}
+
+/* ---------- Claude Code ---------- */
+function ccText(content){
+  if(typeof content === "string") return content;
+  if(!Array.isArray(content)) return "";
+  return content.map(b=>{
+    if(b.type === "text") return b.text || "";
+    if(b.type === "image") return "[image]";
+    return "["+(b.type||"block")+"]";
+  }).join("\n");
+}
+
+const CC_SKIP_TAGS = /^<(local-command-caveat|local-command-stdout|command-message|command-args|system-reminder)>/;
+function ccSlashCommand(txt){
+  const m = /<command-name>([^<]*)<\/command-name>/.exec(txt);
+  return m ? m[1].trim() : null;
+}
+
+function toStepsCC(chain, meta){
+  const steps = [];
+  const toolNames = new Map();  // tool_use id -> name
+  const counted = new Set();    // assistant message ids already counted (records get split per block)
+
+  for(const e of chain){
+    const ts = e.timestamp || "";
+    const m = e.message || {};
+
+    if(e.type === "assistant"){
+      for(const c of (Array.isArray(m.content) ? m.content : [])){
+        if(c.type === "thinking")
+          steps.push({state:"thought", tag:"thought", ts, label:"reasoning", detail:c.thinking||""});
+        else if(c.type === "text" && (c.text||"").trim())
+          steps.push({state:"decision", tag:"decision", ts, label:"reply / decision", detail:c.text||""});
+        else if(c.type === "tool_use" || c.type === "server_tool_use"){
+          toolNames.set(c.id, c.name);
+          steps.push({state:"action", tag:"action", ts, label:c.name+"()", tool:c.name,
+                      detail:c.name+" "+JSON.stringify(c.input||{}, null, 2)});
+        }
+      }
+      if(e.isApiErrorMessage)
+        steps.push({state:"observation", tag:"observation", ts, err:true,
+                    label:"api error"+(e.apiErrorStatus?" "+e.apiErrorStatus:""), detail:ccText(m.content)});
+      const u = m.usage, mid = m.id;
+      if(u && !(mid && counted.has(mid))){
+        if(mid) counted.add(mid);
+        meta.tokens += (u.input_tokens||0) + (u.output_tokens||0)
+                     + (u.cache_creation_input_tokens||0) + (u.cache_read_input_tokens||0);
+      }
+      if(m.model) meta.models.add(m.model);
+
+    }else if(e.type === "user"){
+      const blocks = Array.isArray(m.content) ? m.content : [];
+      const results = blocks.filter(b=>b.type === "tool_result");
+      if(results.length){
+        for(const r of results){
+          const name = toolNames.get(r.tool_use_id) || "tool";
+          const txt = ccText(r.content);
+          const err = !!r.is_error || /^<tool_use_error>/.test(txt);
+          steps.push({state:"observation", tag:"observation", ts, err, tool:name,
+                      label:name+" result"+(err?" (error)":""), detail:trunc(txt, 4000)});
+        }
+        continue;
+      }
+      if(e.isCompactSummary){
+        steps.push({state:"compaction", tag:"compaction", ts, label:"context compacted (summary)",
+                    detail:trunc(ccText(m.content), 4000)});
+        continue;
+      }
+      const txt = ccText(m.content);
+      const cmd = ccSlashCommand(txt);
+      if(cmd){
+        steps.push({state:"user", tag:"user", ts, label:"/"+cmd.replace(/^\//,""), detail:txt});
+        continue;
+      }
+      if(e.isMeta || CC_SKIP_TAGS.test(txt.trim()) || !txt.trim()) continue;
+      steps.push({state:"user", tag:"user", ts, label:"user message", detail:txt});
+
+    }else if(e.type === "system"){
+      if(e.subtype === "compact_boundary"){
+        const cm = e.compactMetadata || {};
+        steps.push({state:"compaction", tag:"compaction", ts,
+                    label:`context compacted (${cm.trigger||"?"}, ${cm.preTokens?Math.round(cm.preTokens/1000)+"k":"?"} pre-tokens)`,
+                    detail:JSON.stringify(cm, null, 2)});
+      }else if(e.subtype === "api_error"){
+        steps.push({state:"observation", tag:"observation", ts, err:true,
+                    label:"api error (retry "+(e.retryAttempt??"?")+"/"+(e.maxRetries??"?")+")",
+                    detail:String(e.error||e.content||"")});
+      }
     }
   }
   return steps;
@@ -366,12 +493,18 @@ function stopPlay(){ playing=false; clearInterval(timer); document.getElementByI
 /* ---------- load ---------- */
 function load(text, name){
   const entries = parseLines(text);
-  const chain = buildChain(entries);
-  const meta = {tokens:0, cost:0};
-  STEPS = toSteps(chain, meta);
+  const fmt = detectFormat(entries);
+  const meta = {tokens:0, cost:0, models:new Set()};
+  STEPS = fmt === "claude"
+    ? toStepsCC(buildChainCC(entries), meta)
+    : toSteps(buildChain(entries), meta);
   const loops = computeLoops(STEPS);
   TRANS = transitions(STEPS, STEPS.length);
   document.getElementById("fname").textContent = name || "session";
+  const fmtEl = document.getElementById("fmt");
+  fmtEl.hidden = false;
+  fmtEl.textContent = fmt === "claude" ? "claude code" : "pi";
+  fmtEl.title = [...meta.models].join(", ");
   const tools = {};
   for(const s of STEPS) if(s.state==="action") tools[s.tool]=(tools[s.tool]||0)+1;
   document.getElementById("stats").innerHTML =
@@ -387,6 +520,13 @@ function load(text, name){
   renderTimeline();
   document.getElementById("drop").style.display = "none";
   document.getElementById("app").hidden = false;
+  if(!STEPS.length){
+    document.getElementById("detail-head").innerHTML =
+      `<span style="color:var(--err)">empty session</span>`;
+    document.getElementById("detail-body").textContent =
+      "No conversation steps found in this file — it looks like a session that was opened but never used.";
+    return;
+  }
   setCur(STEPS.length-1);
 }
 
