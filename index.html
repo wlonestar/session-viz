@@ -67,11 +67,18 @@
   #player input[type=range]{flex:1;accent-color:var(--accent)}
   #player .pos{color:var(--dim);font-size:11.5px;min-width:74px;text-align:right}
 
-  #drop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;
+  #drop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:22px;
     background:var(--bg);z-index:10;color:var(--dim)}
-  #drop .box{border:1.5px dashed var(--line2);border-radius:14px;padding:60px 70px;text-align:center}
+  #drop .intro{text-align:center}
+  #drop .intro .logo{font-size:27px;font-weight:700;letter-spacing:.5px;color:var(--ink)}
+  #drop .intro .logo b{color:var(--accent)}
+  #drop .intro .logo span{color:var(--faint);font-weight:400;font-size:16px}
+  #drop .intro p{color:var(--dim);font-size:12.5px;max-width:580px;margin:12px auto 0;line-height:1.8}
+  #drop .box{border:1.5px dashed var(--line2);border-radius:14px;padding:54px 70px;text-align:center;cursor:pointer}
+  #drop .box:hover{border-color:var(--faint)}
+  #drop .box.over{border-color:var(--accent);color:var(--accent);background:var(--panel)}
   #drop .box b{color:var(--ink);display:block;font-size:15px;margin-bottom:6px}
-  #drop.over .box{border-color:var(--accent);color:var(--accent)}
+  #drop .paths{font-size:11.5px;color:var(--faint);text-align:center;line-height:1.9}
 
   svg .node{cursor:default}
   svg .edge{fill:none;opacity:.55}
@@ -120,11 +127,17 @@
 </div>
 
 <div id="drop">
-  <div class="box">
-    <b>drop a pi or Claude Code session JSONL here</b>
-    or click “open session” · files stay local, nothing is uploaded
+  <div class="intro">
+    <div class="logo">session<b>-viz</b> <span>· ReAct trace</span></div>
+    <p>Replay a coding-agent session as an interactive state machine — watch it move
+    through user input, thought, action, observation, and decision, loop by loop.
+    Everything runs locally in this page: no upload, no storage.</p>
   </div>
-  <div style="font-size:11.5px;color:var(--faint);text-align:center;line-height:1.9">
+  <div class="box" id="dropbox">
+    <b>drop a pi or Claude Code session JSONL here</b>
+    or click to browse · files stay local, nothing is uploaded
+  </div>
+  <div class="paths">
     pi &nbsp;~/.pi/agent/sessions/&lt;cwd&gt;/&lt;timestamp&gt;.jsonl<br>
     claude code &nbsp;~/.claude/projects/&lt;cwd&gt;/&lt;session-uuid&gt;.jsonl
   </div>
@@ -541,11 +554,21 @@ document.getElementById("file-input").onchange = e=>{
   f.text().then(t=>load(t, f.name));
 };
 const drop = document.getElementById("drop");
-drop.onclick = ()=>document.getElementById("file-input").click();
-window.ondragover = e=>{ e.preventDefault(); drop.classList.add("over"); };
-window.ondragleave = e=>{ if(e.target===document.body) drop.classList.remove("over"); };
+const box = document.getElementById("dropbox");
+box.onclick = ()=>document.getElementById("file-input").click();
+/* only the box accepts drops on the landing page; swallow them elsewhere so the
+   browser doesn't navigate away. Once the app is shown, dropping anywhere loads
+   a new session. */
+window.ondragover = e=>e.preventDefault();
 window.ondrop = e=>{
-  e.preventDefault(); drop.classList.remove("over");
+  e.preventDefault();
+  if(drop.style.display !== "none") return;
+  const f = e.dataTransfer.files[0]; if(f) f.text().then(t=>load(t, f.name));
+};
+box.ondragover = e=>{ e.preventDefault(); box.classList.add("over"); };
+box.ondragleave = ()=>box.classList.remove("over");
+box.ondrop = e=>{
+  e.preventDefault(); box.classList.remove("over");
   const f = e.dataTransfer.files[0]; if(f) f.text().then(t=>load(t, f.name));
 };
 document.getElementById("pnext").onclick = ()=>{ stopPlay(); setCur(CUR+1); };
