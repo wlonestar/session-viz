@@ -42,7 +42,10 @@
   #now .st{font-weight:700;font-size:14px}
 
   #timeline{flex:1.2;overflow-y:auto;min-height:0}
-  #detail{flex:1;border-top:1px solid var(--line);overflow-y:auto;background:var(--panel);min-height:120px}
+  #detail{flex:1;overflow-y:auto;background:var(--panel);min-height:120px}
+  #rsplit{flex:none;height:5px;margin-top:-3px;cursor:row-resize;position:relative;z-index:3}
+  #rsplit::before{content:"";position:absolute;left:0;right:0;top:2px;height:1px;background:var(--line)}
+  #rsplit:hover::before,#rsplit.on::before{top:1px;height:3px;background:var(--accent)}
   #detail .body{padding:12px 14px;white-space:pre-wrap;word-break:break-word;color:var(--dim);font-size:12px}
   #detail .head{padding:8px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;position:sticky;top:0;background:var(--panel)}
 
@@ -103,6 +106,7 @@
     <section id="right">
       <div class="pane-title"><span>decision loops</span><span id="loop-count"></span></div>
       <div id="timeline"></div>
+      <div id="rsplit"></div>
       <div id="detail"><div class="head" id="detail-head"></div><div class="body" id="detail-body"></div></div>
     </section>
   </main>
@@ -559,6 +563,32 @@ window.onkeydown = e=>{
   if(e.key==="ArrowRight") setCur(CUR+1);
   if(e.key==="ArrowLeft") setCur(CUR-1);
 };
+
+/* draggable split between decision loops and detail */
+{
+  const rsplit = document.getElementById("rsplit");
+  const right = document.getElementById("right");
+  const tl = document.getElementById("timeline"), dt = document.getElementById("detail");
+  rsplit.onpointerdown = e=>{
+    e.preventDefault();
+    rsplit.setPointerCapture(e.pointerId);
+    rsplit.classList.add("on");
+    document.body.style.userSelect = "none";
+    const move = ev=>{
+      const r = right.getBoundingClientRect();
+      const f = Math.min(0.85, Math.max(0.15, (ev.clientY - r.top) / r.height));
+      tl.style.flexGrow = f*100; dt.style.flexGrow = (1-f)*100;
+    };
+    const up = ()=>{
+      rsplit.classList.remove("on");
+      document.body.style.userSelect = "";
+      rsplit.removeEventListener("pointermove", move);
+      rsplit.removeEventListener("pointerup", up);
+    };
+    rsplit.addEventListener("pointermove", move);
+    rsplit.addEventListener("pointerup", up);
+  };
+}
 
 if(EMBEDDED){
   load(EMBEDDED.text, EMBEDDED.name);
