@@ -60,6 +60,13 @@
   .step .t{margin-left:auto;color:var(--faint);font-size:10.5px;flex:none}
 
   .chip{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  .filters{display:flex;gap:5px;flex-wrap:wrap;padding:5px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+  .fchip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);border-radius:10px;
+    padding:1px 7px;font-size:9.5px;letter-spacing:.4px;text-transform:uppercase;cursor:pointer;
+    color:var(--dim);background:var(--panel);user-select:none;font-weight:400}
+  .fchip .chip{margin-right:0}
+  .fchip:hover{border-color:var(--accent);color:var(--ink)}
+  .fchip.off{opacity:.35}
   .legend{display:flex;gap:14px;flex-wrap:wrap;padding:7px 14px;border-top:1px solid var(--line);
     background:var(--panel);color:var(--dim);font-size:11px}
 
@@ -112,6 +119,7 @@
     </section>
     <section id="right">
       <div class="pane-title"><span>decision loops</span><span id="loop-count"></span></div>
+      <div class="filters" id="filters"></div>
       <div id="timeline"></div>
       <div id="rsplit"></div>
       <div id="detail"><div class="head" id="detail-head"></div><div class="body" id="detail-body"></div></div>
@@ -156,7 +164,8 @@ const STATES = {
   compaction: {label:"Compaction",  short:"CMPCT",color:"var(--compact)",  hex:"#b45309", pos:[52, 218]},
 };
 
-let STEPS = [], TRANS = [], CUR = 0, playing = false, timer = null;
+let STEPS = [], TRANS = [], CUR = 0, LOOPS = 0, playing = false, timer = null;
+const FILTER = new Set(Object.keys(STATES));
 
 /* ---------- parsing ---------- */
 function parseLines(text){
@@ -453,8 +462,10 @@ function renderGraph(upto){
 function renderTimeline(){
   const tl = document.getElementById("timeline");
   tl.innerHTML = "";
-  let lastLoop = null;
+  let lastLoop = null, shown = 0;
   STEPS.forEach((s,i)=>{
+    if(!FILTER.has(s.state)) return;
+    shown++;
     if(s.loop !== lastLoop){
       const h = document.createElement("div");
       h.className = "loop-h"; h.textContent = "loop " + s.loop;
@@ -470,7 +481,28 @@ function renderTimeline(){
     d.onclick = ()=>{ setCur(i); };
     tl.appendChild(d);
   });
+  document.getElementById("loop-count").textContent =
+    `${LOOPS} loops` + (shown<STEPS.length ? ` · ${shown}/${STEPS.length} shown` : "");
 }
+
+function renderFilters(){
+  const c = document.getElementById("filters");
+  c.innerHTML = "";
+  for(const k in STATES){
+    const b = document.createElement("span");
+    b.className = "fchip" + (FILTER.has(k)?"":" off");
+    b.innerHTML = `<span class="chip" style="background:${STATES[k].hex}"></span>${STATES[k].short}`;
+    b.title = "show/hide " + STATES[k].label;
+    b.onclick = ()=>{
+      FILTER.has(k) ? FILTER.delete(k) : FILTER.add(k);
+      b.classList.toggle("off");
+      renderTimeline();
+      markCur(false);
+    };
+    c.appendChild(b);
+  }
+}
+renderFilters();
 
 function escapeHtml(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 
@@ -500,6 +532,10 @@ function setCur(i, scroll=true){
   renderNow();
   document.getElementById("pslider").value = CUR;
   document.getElementById("ppos").textContent = (CUR+1)+" / "+STEPS.length;
+  markCur(scroll);
+}
+
+function markCur(scroll=true){
   document.querySelectorAll(".step.cur").forEach(n=>n.classList.remove("cur"));
   const node = document.querySelector(`.step[data-i="${CUR}"]`);
   if(node){ node.classList.add("cur"); if(scroll) node.scrollIntoView({block:"nearest"}); }
@@ -516,6 +552,7 @@ function load(text, name){
     ? toStepsCC(buildChainCC(entries), meta)
     : toSteps(buildChain(entries), meta);
   const loops = computeLoops(STEPS);
+  LOOPS = loops;
   TRANS = transitions(STEPS, STEPS.length);
   document.getElementById("fname").textContent = name || "session";
   const fmtEl = document.getElementById("fmt");
@@ -529,7 +566,6 @@ function load(text, name){
     `<span>tool calls <b>${Object.values(tools).reduce((a,b)=>a+b,0)}</b></span>`+
     (meta.tokens?`<span>tokens <b>${(meta.tokens/1000).toFixed(1)}k</b></span>`:"")+
     (meta.cost?`<span>cost <b>$${meta.cost.toFixed(3)}</b></span>`:"");
-  document.getElementById("loop-count").textContent = loops + " loops";
   document.getElementById("legend").innerHTML = Object.keys(STATES).map(k=>
     `<span><span class="chip" style="background:${STATES[k].hex}"></span>${STATES[k].label}</span>`).join("");
   const sl = document.getElementById("pslider");
