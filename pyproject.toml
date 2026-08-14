@@ -1,7 +1,7 @@
 [project]
 name = "session-viz"
 version = "0.1.0"
-description = "Render pi agent / Claude Code session JSONL as a ReAct state-machine replay"
+description = "Local HTML replay of pi (ReAct) and Claude Code (agent tree) session JSONL"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = []
